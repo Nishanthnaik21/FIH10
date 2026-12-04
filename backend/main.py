@@ -2,9 +2,12 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+
+load_dotenv()
 
 app = FastAPI(title="MuleGuard AI Backend", version="0.1.0")
 app.add_middleware(
@@ -162,6 +165,66 @@ def score_batch(req: BatchScoreRequest):
     )
 
 
+def _analyze_apk_bytes(name: str, content: bytes) -> ApkAnalyzeResponse:
+    import hashlib, re, zipfile, io
+    sha = hashlib.sha256(content).hexdigest()
+    pkg = "unknown.package"
+    version = "unknown"
+    permissions = []
+    urls, vpas = [], []
+    strings = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            names = z.namelist()
+            for n in names:
+                if n.lower().endswith((".xml", ".txt", ".json", ".smali", ".properties", "manifest.mf")):
+                    try:
+                        data = z.read(n)[:200000]
+                        text = data.decode("utf-8", errors="ignore")
+                        urls += re.findall(r"https?://[a-zA-Z0-9._\-/?=&%#]+", text)
+                        vpas += re.findall(r"[a-zA-Z0-9.\-_]{2,}@[a-zA-Z]{2,}", text)
+                        permissions += re.findall(r"android.permission.[A-Z_]+", text)
+                        strings += re.findall(r"(?:UPI|OTP|PIN|bank|wallet|refund|KYC)[^\n\r]{0,40}", text, re.I)
+                    except Exception:
+                        pass
+            m = re.search(r"([a-zA-Z_]+(?:\.[a-zA-Z0-9_]+){2,})", " ".join(names[:50]))
+            if m: pkg = m.group(1)
+    except Exception:
+        strings.append("Not a valid APK/ZIP container")
+    def uniq(seq):
+        seen=set(); out=[]
+        for x in seq:
+            if x not in seen: seen.add(x); out.append(x)
+        return out[:25]
+    permissions = uniq(permissions); urls = uniq(urls); vpas = uniq(vpas); strings = uniq(strings)
+    risk = 20
+    breakdown = []
+    def add(rule, weight, evidence):
+        nonlocal risk
+        risk += weight
+        breakdown.append({"rule": rule, "weight": weight, "evidence": evidence})
+    if any("RECEIVE_SMS" in p or "READ_SMS" in p for p in permissions): add("SMS interception permission", 15, "READ/RECEIVE_SMS present")
+    if any("BIND_ACCESSIBILITY_SERVICE" in p for p in permissions): add("Accessibility abuse surface", 20, "BIND_ACCESSIBILITY_SERVICE present")
+    if any("SYSTEM_ALERT_WINDOW" in p for p in permissions): add("Overlay permission", 10, "SYSTEM_ALERT_WINDOW present")
+    if urls: add("Embedded URLs", min(15, 5+len(urls)), f"{len(urls)} URL(s) found")
+    if vpas: add("UPI VPA indicators", 10, f"{len(vpas)} VPA-like string(s)")
+    if strings: add("Suspicious keywords", min(10, len(strings)), f"{len(strings)} keyword hit(s)")
+    risk = max(0, min(100, risk))
+    iocs = [{"type":"url","value":u} for u in urls[:10]] + [{"type":"vpa","value":v} for v in vpas[:10]]
+    return ApkAnalyzeResponse(
+        job_id="apk-" + datetime.now(timezone.utc).strftime("%H%M%S"),
+        status="completed",
+        sha256=sha,
+        package_name=pkg,
+        version=version,
+        risk_score=risk,
+        risk_level=risk_level(risk),
+        campaign_fingerprint="cfp-" + sha[:8],
+        iocs=iocs,
+        risk_breakdown=breakdown or [{"rule":"Baseline static scan","weight":20,"evidence":"No high-risk indicators extracted by stub scanner"}],
+    )
+
+
 @app.post("/v1/analyze/apk", response_model=ApkAnalyzeResponse)
 def analyze_apk(req: ApkAnalyzeRequest):
     name = os.path.basename(req.storage_path) or "sample.apk"
@@ -174,15 +237,25 @@ def analyze_apk(req: ApkAnalyzeRequest):
         risk_score=72,
         risk_level="High",
         campaign_fingerprint="cfp-demo-01",
-        iocs=[
-            {"type": "vpa", "value": "demo@upi"},
-            {"type": "url", "value": "https://example.test/login"},
-        ],
-        risk_breakdown=[
-            {"rule": "SMS interception", "weight": 15, "evidence": "READ_SMS + RECEIVE_SMS"},
-            {"rule": "Phishing URL", "weight": 12, "evidence": "example.test/login"},
-        ],
+        iocs=[{"type":"vpa","value":"demo@upi"},{"type":"url","value":"https://example.test/login"}],
+        risk_breakdown=[{"rule":"SMS interception","weight":15,"evidence":"READ_SMS + RECEIVE_SMS"},{"rule":"Phishing URL","weight":12,"evidence":"example.test/login"}],
     )
+
+
+@app.post("/v1/analyze/apk/upload")
+async def analyze_apk_upload(files: List[UploadFile] = File(...)):
+    if not files:
+        raise HTTPException(status_code=400, detail="No files uploaded")
+    results = []
+    for f in files:
+        name = f.filename or "upload.apk"
+        if not name.lower().endswith('.apk'):
+            raise HTTPException(status_code=400, detail=f"Only .apk files allowed: {name}")
+        content = await f.read()
+        if len(content) > 100 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail=f"File too large: {name}")
+        results.append(_analyze_apk_bytes(name, content).model_dump())
+    return {"status":"completed","count":len(results),"results":results}
 
 
 @app.post("/v1/linkage/combined")

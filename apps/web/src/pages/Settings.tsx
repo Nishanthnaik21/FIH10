@@ -11,18 +11,30 @@ export function SettingsPage() {
   const setConfig = useAppStore(s => s.setConfig);
   const serviceUrl = useAppStore(s => s.serviceUrl);
   const setServiceUrl = useAppStore(s => s.setServiceUrl);
+  const setServiceConnected = useAppStore(s => s.setServiceConnected);
   const addAudit = useAppStore(s => s.addAudit);
   const [url, setUrl] = useState(serviceUrl);
   const [msg, setMsg] = useState('');
   const [testing, setTesting] = useState(false);
 
-  const saveUrl = () => { setServiceUrl(url); addAudit({ action: 'SERVICE_URL_UPDATED', entity: 'settings', entityId: 'python_service', after: url || '(empty)' }); setMsg('Service URL saved.'); };
+  const saveUrl = () => {
+    const clean = url.trim();
+    if (clean && !/^https?:\/\//i.test(clean) && !clean.startsWith('/')) {
+      setMsg('Invalid URL. Use http://localhost:8000 (Python service URL), not a Supabase/other key.');
+      return;
+    }
+    setServiceUrl(clean); addAudit({ action: 'SERVICE_URL_UPDATED', entity: 'settings', entityId: 'python_service', after: clean || '(empty)' }); setMsg('Service URL saved.');
+  };
   const test = async () => {
     setTesting(true); setMsg('');
     try {
-      if (!url) { setMsg('No URL configured.'); setTesting(false); return; }
-      const r = await fetch(url.replace(/\/$/,'') + '/health').catch(() => null);
-      setMsg(r && r.ok ? 'Connection successful.' : 'Service not reachable. The UI will remain in disconnected state until the service responds.');
+      if (!url.trim()) { setMsg('No URL configured.'); setServiceConnected(false); setTesting(false); return; }
+      const clean = url.trim();
+      if (!/^https?:\/\//i.test(clean) && !clean.startsWith('/')) { setMsg('Invalid URL. Use http://localhost:8000'); setServiceConnected(false); return; }
+      const r = await fetch(clean.replace(/\/$/,'') + '/health').catch(() => null);
+      const ok = !!(r && r.ok);
+      setServiceConnected(ok);
+      setMsg(ok ? 'Connection successful.' : 'Service not reachable. Start backend on port 8000 and use http://localhost:8000.');
     } finally { setTesting(false); }
   };
 

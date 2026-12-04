@@ -6,6 +6,7 @@ import { RiskBadge } from '@/components/ui/RiskBadge';
 import { mockApks } from '@/data/mock';
 import { formatDate, shortHash } from '@/lib/utils';
 import { Upload, FileUp, Copy, Sparkles, Plus } from 'lucide-react';
+import { useAppStore } from '@/store/app';
 
 export function ApkLibraryPage() {
   const navigate = useNavigate();
@@ -51,28 +52,57 @@ export function ApkLibraryPage() {
 
 export function ApkUploadPage() {
   const navigate = useNavigate();
-  const [files, setFiles] = useState<string[]>([]);
+  const serviceUrl = useAppStore(s => s.serviceUrl);
+  const [files, setFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const submit = () => { setSubmitting(true); setTimeout(()=>{ setSubmitting(false); navigate('/apk'); }, 1000); };
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<any>(null);
+
+  const submit = async () => {
+    if (!files.length) return;
+    setSubmitting(true); setError(''); setResult(null);
+    try {
+      const fd = new FormData();
+      files.forEach(f => fd.append('files', f));
+      const raw = (serviceUrl || '').trim();
+      const isHttp = /^https?:\/\//i.test(raw) || raw.startsWith('/');
+      const base = (isHttp ? raw : 'http://localhost:8000').replace(/\/$/, '');
+      const res = await fetch(`${base}/v1/analyze/apk/upload`, { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `Upload failed (${res.status})`);
+      setResult(data);
+    } catch (e: any) {
+      setError(e.message || 'Upload failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader title="Analyze APK" subtitle="Upload APK files for static analysis. Dynamic analysis is shown only when enabled by config." breadcrumb={<><Link to="/apk" className="hover:underline">APK Library</Link><span>/</span><span>Upload</span></>} />
       <Card className="max-w-3xl">
-        <CardHeader title="Upload APKs" subtitle="Files are uploaded to private storage and analyzed by the Python service." />
+        <CardHeader title="Upload APKs" subtitle="Files are sent to the Python service for analysis (demo stub unless real engine is deployed)." />
+        {!serviceUrl && <div className="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-800">Service URL not configured. Set it in Settings (or proxy via /api) so uploads reach the backend.</div>}
         <label className="block">
           <div className="border border-dashed border-[var(--border)] rounded-xl p-10 text-center bg-[var(--surface-2)] hover:border-[var(--teal)] cursor-pointer">
             <FileUp size={32} className="mx-auto text-[var(--muted)] mb-3" />
             <div className="text-sm font-medium">Drop APK files here or click to select</div>
             <div className="text-xs text-[var(--muted)] mt-1">Allowed: .apk · Max 100 MB per file (from app config)</div>
-            <input type="file" accept=".apk" multiple className="hidden" onChange={e=>setFiles(Array.from(e.target.files||[]).map(f=>f.name))} />
+            <input type="file" accept=".apk" multiple className="hidden" onChange={e=>{ setFiles(Array.from(e.target.files||[])); setResult(null); setError(''); }} />
           </div>
         </label>
-        {files.length > 0 && <div className="mt-4 space-y-2">{files.map(f=><div key={f} className="flex items-center justify-between p-3 rounded-lg border border-[var(--border)] text-sm"><span className="font-mono text-xs">{f}</span><Badge tone="neutral">Queued</Badge></div>)}</div>}
+        {files.length > 0 && <div className="mt-4 space-y-2">{files.map(f=><div key={f.name} className="flex items-center justify-between p-3 rounded-lg border border-[var(--border)] text-sm"><span className="font-mono text-xs">{f.name} <span className="text-[var(--muted)]">({(f.size/1024/1024).toFixed(2)} MB)</span></span><Badge tone="neutral">Ready</Badge></div>)}</div>}
+        {error && <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">{error}</div>}
+        {result && <div className="mt-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
+          <div className="font-medium mb-1">Analysis response</div>
+          <pre className="text-xs whitespace-pre-wrap font-mono">{JSON.stringify(result, null, 2)}</pre>
+        </div>}
         <div className="mt-4 p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-sm text-[var(--muted)]">
           <label className="flex items-center gap-2"><input type="checkbox" checked disabled /> Static analysis (always on)</label>
           <label className="flex items-center gap-2 mt-2 opacity-60"><input type="checkbox" disabled /> Dynamic analysis (disabled by apk config)</label>
         </div>
-        <div className="mt-5 flex gap-2 justify-end"><Button variant="ghost" onClick={()=>navigate('/apk')}>Cancel</Button><Button variant="primary" disabled={files.length===0 || submitting} onClick={submit}>{submitting?'Submitting…':'Start analysis'}</Button></div>
+        <div className="mt-5 flex gap-2 justify-end"><Button variant="ghost" onClick={()=>navigate('/apk')}>Back</Button><Button variant="primary" disabled={files.length===0 || submitting} onClick={submit}>{submitting?'Analyzing…':'Start analysis'}</Button></div>
       </Card>
     </div>
   );

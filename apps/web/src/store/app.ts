@@ -18,6 +18,7 @@ interface AppState {
   toggleTheme: () => void;
   setConfig: (c: Partial<AppConfig>) => void;
   setServiceUrl: (u: string) => void;
+  setServiceConnected: (v: boolean) => void;
   addAudit: (entry: Omit<AuditLog, 'id' | 'at' | 'actor' | 'actorRole' | 'ip'>) => void;
   addJob: (job: Job) => void;
   updateJob: (id: string, patch: Partial<Job>) => void;
@@ -31,7 +32,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   config: defaultAppConfig,
   serviceConnected: false,
   // When serviceUrl is set, health check determines connected state
-  serviceUrl: localStorage.getItem('mg_service_url') || '',
+  serviceUrl: (() => {
+    const u = localStorage.getItem('mg_service_url') || 'http://localhost:8000';
+    if (u.includes('supabase.co') || u.startsWith('sb_')) { localStorage.setItem('mg_service_url', 'http://localhost:8000'); return 'http://localhost:8000'; }
+    return u;
+  })(),
   jobs: [],
   audit: seedAudit,
   notifications: [
@@ -51,7 +56,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   setTheme: (t) => { localStorage.setItem('mg_theme', t); document.documentElement.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light'); set({ theme: t }); },
   toggleTheme: () => { const next = get().theme === 'light' ? 'dark' : 'light'; get().setTheme(next); },
   setConfig: (c) => set({ config: { ...get().config, ...c } }),
-  setServiceUrl: (u) => { localStorage.setItem('mg_service_url', u); set({ serviceUrl: u, serviceConnected: !!u }); },
+  setServiceUrl: (u) => { localStorage.setItem('mg_service_url', u); set({ serviceUrl: u }); },
+  setServiceConnected: (v) => set({ serviceConnected: v }),
   addAudit: (entry) => {
     const u = get().user;
     const row: AuditLog = { id: 'aud-' + Math.random().toString(36).slice(2,9), at: new Date().toISOString(), actor: u?.name || 'system', actorRole: u?.role || 'admin', ip: '10.0.0.12', ...entry };

@@ -1,0 +1,6 @@
+
+# env
+.env
+apps/web/.env
+backend/.env
+
