@@ -1,0 +1,693 @@
+# MuleGuard AI – Product Requirements Document
+
+## 1\. Overview
+
+**App/Website Name:** MuleGuard AI
+
+**Purpose:** MuleGuard AI is a web-based fraud intelligence console for banks and fraud-prevention teams. It operationalizes three independent capabilities in one secure interface:
+
+* **Engine A: Mule Account Detection.** Scores accounts on a calibrated 0–100 scale with SHAP-based explanations.
+* **Engine B: Malicious APK Threat Intelligence.** Static analysis, with optional dynamic analysis, that extracts UPI VPAs, USSD strings, phishing URLs, targeted bank packages, Telegram/Firebase C2 and other IOCs.
+* **Correlation (Linkage) Layer.** Builds configurable, controlled associations between high-risk mule accounts, devices, and APK campaigns, and flags "Organized Rings".
+
+The web app is the control plane and investigation workspace. It manages datasets, configurations, training jobs, model versions, scoring, APK analysis, linkage runs, graph visualization, and case management. Heavy compute (Polars feature engineering, LightGBM/XGBoost/CatBoost training, Androguard analysis) runs in a separate containerized Python/FastAPI service. The web app talks to that service through Supabase Edge Functions and stores all results in Supabase.
+
+**Core design principle (non-negotiable):** No score, threshold, risk-level boundary, weight, linkage rule, or account/APK pairing is hardcoded in the frontend. Everything displayed comes from the database, the Python service responses, or versioned configuration records.
+
+**Target Audience:**
+
+* Fraud analysts and investigators at banks and financial institutions
+* ML/data engineers who train and promote mule detection models
+* Fraud-operations and risk managers who need oversight dashboards
+* Platform administrators and compliance/audit officers
+* Hackathon evaluators (FIH26 / RBIH-style National Fraud Prevention track) who need a clear demo
+
+**Key Problems Solved:**
+
+1. Mule accounts are hard to detect in large transactional datasets, and analysts lack explainable, prioritized risk scores.
+2. Malicious banking APK intelligence (payment triggers, C2 endpoints) is disconnected from downstream money-movement analysis.
+3. Fraud rings are hidden because accounts, devices, and campaigns are not linked in a single graph.
+4. ML pipelines, thresholds, and rules are often opaque or hardcoded, hurting reproducibility, auditability, and trust.
+5. Investigation work (evidence, notes, recommended actions) is scattered across tools.
+
+***
+
+## 2\. Essential Core Features
+
+### 2.1 Authentication, Roles & Security
+
+* Email/password authentication via Supabase Auth. Admins invite users; self-signup is disabled by default and controlled by a setting.
+* Role-based access control with roles stored in a separate `user_roles` table (never on the profile): `admin`, `ml_engineer`, `fraud_analyst`, `investigator`, `viewer`.
+* Row Level Security (RLS) on all tables, using security-definer role-check functions.
+* Session timeout, password reset, and optional MFA (Supabase TOTP).
+* PII-aware design: account and customer identifiers are masked by default, with an explicit "reveal" action restricted by role and logged in the audit trail.
+* Immutable audit log of sensitive actions (config changes, model promotion, PII reveal, case decisions, exports).
+
+### 2.2 Executive & Operations Dashboard
+
+* KPI cards: accounts scored, share in each risk level, open cases, APKs analyzed, active rings, and the active model version.
+* Risk-level distribution chart, score histogram, and trend of high-risk accounts over time.
+* Top-risk accounts table and the latest high-risk APKs.
+* Recent organized rings.
+* Real-time job status feed (Supabase Realtime).
+* Risk-level labels and colors come from the active `app` config, not from code constants.
+
+### 2.3 Dataset Management & Profiling
+
+* Register datasets (D1 Core Banking & Labels, D5 Lite Sample, S5 Scam Artefacts, RBIH-NFPC-Phase-2) with type, source path or object-storage URI, version, and notes.
+* Display the profiling report returned by the Python service:
+    * Table shapes and missing-value percentages.
+    * Unique account and customer counts.
+    * Label distribution (`is_mule` counts and percentage).
+    * Transaction date range and count of transactions belonging to labeled accounts.
+    * Memory usage.
+* Trigger a "Profile Dataset" job.
+* Mark a dataset as sampled vs. full and track the sampling configuration used.
+* The frontend does not ingest multi-GB transaction files. It registers dataset locations and displays profile results, with small file uploads to Supabase Storage only for batch scoring inputs.
+
+### 2.4 Feature Pipeline Management
+
+* View the active feature configuration (windows 7/30/90/lifetime, night-hour definition, pass-through windows, etc.) in a structured, read-friendly form.
+* Browse the feature catalog by category:
+    * Volume & Velocity
+    * Pass-through / Layering
+    * Network / Counterparty
+    * Temporal & Behavioral
+    * Account & Customer
+* Each catalog entry shows its name, description, window, and data type.
+* Trigger "Run Feature Pipeline" with a selected dataset, config version, and run mode (sampled/full).
+* Show feature-run history, status, row counts, and output location.
+
+### 2.5 Model Training, Registry & Evaluation
+
+* Launch a training job by selecting dataset, feature version, model config version, split strategy (account-level group split / time-based / StratifiedGroupKFold), and Optuna on/off.
+* Live job progress and logs via Realtime.
+* Model registry listing versioned artifacts: LightGBM, XGBoost, CatBoost, and the rank-averaged ensemble.
+* Per-model metrics page:
+    * AUC-ROC, PR-AUC
+    * Precision and Recall at 1% and 0.5% FPR
+    * Confusion matrix at the operating threshold
+    * ROC and PR curves
+    * Calibration curve
+    * Score distribution by class
+* Feature importance chart, best hyperparameters, exact feature list (ordered), and SHAP background metadata.
+* Compare two model versions side by side.
+* Promote a version to `active` (admin/ML engineer only, requires confirmation and an audit entry).
+
+### 2.6 Account Risk Scoring (Real-Time & Batch)
+
+* **Single score:** enter an account ID, or feature payload where supported, to get `mule_score` (0–100), `risk_level`, and the top 5 SHAP reasons.
+* **Batch score:** upload CSV/Parquet of account IDs to Supabase Storage, which triggers a batch job. Show progress and a downloadable results file.
+* **Account directory:** filterable, sortable, paginated table of scored accounts (score range, risk level, model version, date, linked campaign, ring flag).
+* **Account detail page:**
+    * Score gauge and risk level.
+    * SHAP waterfall/bar chart.
+    * Behavioral feature panels: volume/velocity, pass-through, fan-in/fan-out, temporal heatmap (hour × weekday), and dormancy timeline.
+    * Customer and account attributes (masked).
+    * Linkage context.
+    * Combined risk.
+    * Case history.
+    * "Create Case" button.
+
+### 2.7 APK Threat Intelligence
+
+* Upload an APK (drag and drop) to Supabase Storage, which triggers static analysis via the Python service. Optional dynamic analysis is shown only if enabled in the `apk` config.
+* Results view:
+    * **Identity:** SHA256, package name, version, certificate info (flags for debug certificate or anomalies).
+    * **Permissions:** dangerous permissions grouped by capability (SMS, Accessibility, Overlay, Device Admin, Notification Listener, USSD/Call, Query All Packages).
+    * **Components:** manifest components.
+    * **IOCs:** UPI VPAs, USSD codes, phishing/WebView URLs, targeted bank packages, Telegram bot tokens/channels, Firebase endpoints, C2 domains/IPs/URLs, SMS forwarding numbers.
+    * **Suspicious strings:** OTP/PIN/UPI/bank keywords.
+    * **Risk score:** APK Risk Score (0–100) with a rule-by-rule contribution breakdown so every point is traceable to a configured rule and weight.
+    * **Campaign fingerprint:** used for clustering similar APKs.
+* Secrets such as Telegram tokens are partially masked by default.
+* IOC Explorer: global searchable table of all IOCs with type filter, occurrence count across APKs, first/last seen, and a link to related APKs and campaigns.
+* Export IOCs as CSV/JSON (STIX-like JSON optional).
+
+### 2.8 Linkage Module (Separate Section)
+
+* Configure and run linkage using a rules form bound to the `linkage` config:
+    * Mule score threshold for eligible accounts.
+    * Max accounts per device.
+    * Devices per campaign.
+    * APK-risk-based boost.
+    * Shared-IOC ring-probability rules.
+    * Random seed for reproducibility.
+* Linkage runs are versioned and store the config snapshot used.
+* Outputs:
+    * Device and campaign pools.
+    * Account ↔ device ↔ campaign ↔ APK mapping table.
+    * Combined risk score.
+    * Organized Ring flags.
+* **Explicit labeling:** all device/campaign IDs and linkages are marked "Synthetic – generated by configurable rules" throughout the UI to prevent misinterpretation as real-world attribution.
+* Interactive graph visualization (APK → Campaign → Device → Account):
+    * Pan, zoom, and node search.
+    * Node color by type and risk.
+    * Node size by score.
+    * Click a node to open a side panel with details.
+    * Filter by campaign, ring, or risk level.
+    * Expand and collapse clusters.
+    * Export as PNG/JSON.
+* Rings view listing each ring with member count, shared campaign/device, aggregate risk, and a "Open Case" action.
+
+### 2.9 Combined Risk & Recommended Actions
+
+* Display `Final_Risk` as the config-driven weighted combination of Mule Score and APK Risk plus configured boosts.
+* Show the breakdown (mule component, APK component, each boost applied) with the formula and weights read from config.
+* Show risk level and recommended action (for example monitor, enhanced due diligence, hold/freeze review, escalate). The mapping between level and action lives in config.
+
+### 2.10 Case Management
+
+* Create cases from an account, APK, or ring, with a manual or suggested priority derived from risk level.
+* Case fields: title, linked entities, status (configurable workflow), priority, assignee, SLA due date, tags.
+* Case detail:
+    * Timeline of events.
+    * Internal notes with @mentions.
+    * File attachments (Supabase Storage).
+    * Evidence panel auto-populated with scores, SHAP reasons, IOCs, and the graph snapshot.
+    * Decision and action recording (confirmed mule / false positive / escalate / monitor) with mandatory rationale.
+* Kanban and table views.
+* Bulk assign and bulk status update.
+* Case feedback (confirmed or false positive) is stored as a label-feedback table that can be exported for model retraining.
+
+### 2.11 AI Assistant (OpenAI GPT-4o)
+
+Text-only features, invoked through a Supabase Edge Function so the API key is never exposed in the browser:
+
+* **Plain-language explanation** of SHAP reasons for an account, turning feature names and values into analyst-friendly sentences.
+* **Case narrative drafting:** summary of evidence for case notes or a regulatory report draft (editable by the user, never auto-submitted).
+* **APK report summarizer:** short threat brief from structured IOC and risk-breakdown data.
+* **Investigator Q&A:** a chat grounded strictly in the current case/account/APK data passed as context.
+* **Guardrails:**
+    * The model must not generate or alter scores.
+    * Only masked/minimized data is sent; the PII-masking step is enforced in the edge function.
+    * AI outputs are labeled "AI-generated" and stored with the prompt version and timestamp.
+    * A feature flag in `app` config can disable AI features entirely.
+
+### 2.12 Configuration Management
+
+* Central Config Center for `features`, `model`, `linkage`, `apk`, and `app` configs (YAML/JSON).
+* Features:
+    * Code editor with syntax highlighting.
+    * Schema validation before save.
+    * Version history with diff view.
+    * Draft → Active lifecycle with approval for production configs.
+    * Rollback.
+    * Per-config "last changed by" attribution.
+* The Python service reads the active config version (by ID) when running jobs. The frontend reads the `app` config for risk-level names, color mapping, and UI-level options.
+
+### 2.13 Monitoring & Observability
+
+* Python service health (`/health`) and metrics (`/metrics`) surfaced as status cards.
+* Job queue table: type, status, duration, triggered by, logs.
+* Score drift view comparing recent score distribution against training distribution.
+* API latency and error-rate charts.
+* Edge function error log.
+* Configurable alert banners for service downtime.
+
+### 2.14 Administration
+
+* User management (invite, role assignment, deactivate).
+* Audit log viewer with filters and export.
+* Integration settings (Python service base URL, stored as a secret in Edge Function environment; connection test button).
+* Data retention settings.
+
+### 2.15 Reports & Exports
+
+* Export score tables, IOC lists, linkage mappings, and case summaries as CSV/JSON/PDF.
+* Evaluation report page for model metrics, printable for hackathon or regulatory submission.
+* A "Limitations & Methodology" page documenting features, rules, synthetic-linkage disclosure, and known limitations.
+
+***
+
+## 3\. Tech Stack
+
+### Front-End
+
+* **React** (TypeScript) with **Vite**
+* **Tailwind CSS** with shadcn/ui components
+* React Router for routing
+* TanStack Query for server state; Zod plus React Hook Form for forms and validation
+* Recharts for charts (ROC/PR/calibration curves, histograms, SHAP bars)
+* React Flow or a force-directed graph library (such as react-force-graph or Cytoscape.js) for the linkage graph
+* Monaco or CodeMirror for the YAML/JSON config editor
+* TanStack Table with server-side pagination for large tables
+
+### Back-End (Supabase)
+
+* **Supabase Auth:** email/password, invites, optional MFA.
+* **Supabase Postgres:** metadata, scores, IOCs, linkage, cases, configs, audit logs.
+* **Supabase Storage:** APK files, batch input/output files, case attachments, report exports. Private buckets with signed URLs.
+* **Supabase Realtime:** job status, notifications, case updates.
+* **Supabase Edge Functions** (the integration layer):
+    * `proxy-score-account`, `proxy-score-batch`, `proxy-analyze-apk`, `proxy-linkage` forward authenticated requests to the Python FastAPI service.
+    * `ai-assistant` calls OpenAI.
+    * `job-webhook` receives job-completion callbacks from the Python service and writes results to the DB.
+    * `config-validate` validates config before activation.
+* **Core tables (indicative):** `profiles`, `user_roles`, `datasets`, `dataset_profiles`, `config_versions`, `jobs`, `feature_runs`, `model_versions`, `model_metrics`, `account_scores`, `score_explanations`, `apk_analyses`, `apk_iocs`, `linkage_runs`, `campaigns`, `devices`, `linkages`, `rings`, `combined_risk`, `cases`, `case_events`, `case_notes`, `case_attachments`, `label_feedback`, `ai_outputs`, `notifications`, `audit_logs`.
+
+### AI Integration
+
+* **OpenAI GPT-4o**, used only for text features: SHAP explanation in plain language, case narrative drafting, APK threat briefs, and grounded investigator Q&A.
+* Called only from Edge Functions. The API key is stored as a Supabase secret.
+* ML scoring is performed by the tree-based ensemble in the Python service, not by GPT-4o.
+
+### APIs & Integrations
+
+* **MuleGuard Python Service (FastAPI, external, containerized):**
+    * `POST /v1/score/account`
+    * `POST /v1/score/batch`
+    * `POST /v1/analyze/apk`
+    * `POST /v1/linkage/combined`
+    * `GET /health`
+    * `GET /metrics`
+    * Additional job endpoints for dataset profiling, feature pipeline, and training, implemented as asynchronous jobs with callback to the `job-webhook` Edge Function.
+* **OpenAI API (GPT-4o)**.
+* Optional later: dynamic-analysis sandbox/emulator endpoint (shown only if enabled in `apk` config).
+
+### Technical Requirements & Notes
+
+* **Scope boundary:** The Lovable-built deliverable is the React + Supabase application. The Python ML, APK, and linkage engines (Polars, LightGBM/XGBoost/CatBoost, Optuna, SHAP, Androguard) are separate Docker/Kubernetes deployments that the web app integrates with via API. The frontend must run in a clear "Service not connected" state if the service URL is not configured. It must never fabricate or display placeholder scores.
+* **Zero hardcoding:** Risk-level boundaries, colors, labels, weights, and action mappings are loaded from the active config. No magic numbers in components.
+* **No mock data in business logic:** Empty states must be shown when there are no records.
+* **Scalability:** Server-side pagination, filtering, and sorting for all large tables. Virtualized lists, and graph rendering capped by a configurable node limit with progressive expansion.
+* **Security:** RLS everywhere, signed URLs for files, secrets only in Edge Functions, PII masking, and rate limiting on AI and scoring endpoints.
+* **Reproducibility:** Every job, model, linkage run, and AI output stores references to the config version, dataset version, model version, and seed used.
+* **Large uploads:** APK upload size and allowed MIME types are set in `app` config. Batch files are chunked/streamed via Storage.
+* **Accessibility:** WCAG AA contrast, keyboard navigation for tables and dialogs, and non-color-only risk indicators (icon and label alongside color).
+
+***
+
+## 4\. Design Preferences
+
+**Interface:** A clean, professional security-operations console. It uses a dark-capable theme with high information density, clear hierarchy, and restrained use of color so risk signals stand out. Layouts are card- and table-driven with generous spacing and subtle borders.
+
+**Color Palette:**
+
+* **Primary:** Deep Navy `#0B1F3A` (sidebar, headers, primary buttons)
+* **Secondary:** Teal `#0E7C86` (links, secondary actions, chart baseline series)
+* **Accent:** Electric Amber `#F5A524` (highlights, active states, call-to-action accents)
+* **Risk Scale** (colors mapped to the level names defined in the `app` config):
+    * Low: Green `#2E9E6B`
+    * Medium: Yellow `#E5B800`
+    * High: Orange `#E8702A`
+    * Critical: Red `#D7263D`
+* **Neutrals:** Slate grays `#F5F7FA` (light background), `#E2E8F0` (borders), `#0F172A` (dark background), `#94A3B8` (muted text)
+* Supports light and dark mode with a user toggle.
+
+**Typography:**
+
+* **Headings:** "Space Grotesk" (fallback Inter)
+* **Body/UI:** "Inter"
+* **Monospace** (hashes, VPAs, URLs, YAML/JSON, logs): "JetBrains Mono"
+
+**Other Design Considerations:**
+
+* Website is desktop-first and fully responsive down to tablet and mobile widths (sidebar collapses to a drawer).
+* Consistent risk badge component (color + icon + label) used everywhere.
+* Skeleton loaders, empty states with next-step guidance, and clear error states, including service-unavailable states.
+* Data visualization: SHAP bars (red for risk-increasing, blue/teal for risk-decreasing), score gauges, heatmaps for hour × weekday activity.
+* The graph uses a distinct shape or icon per node type (APK, Campaign, Device, Account) with a legend.
+* A persistent "Synthetic linkage" badge on all linkage-derived views.
+* Confirmation dialogs for destructive or promotional actions (model promotion, config activation, case closure).
+* Toasts for async job completion.
+* Copy-to-clipboard on all hashes, IOCs, and IDs.
+* PII fields are masked with a lock icon and a reveal action.
+
+***
+
+## 5\. All Screens/Pages
+
+### 5.1 Login – `/login`
+
+**UI Elements:** Logo, email field, password field, "Sign in" button, "Forgot password?" link, error alert, optional MFA code step, environment badge.
+**Navigation:** Entry point for unauthenticated users. On success, redirect to `/dashboard` (or the originally requested route). "Forgot password?" goes to `/forgot-password`.
+**Conditional:** MFA step if enabled for the user. Locked/disabled account message. Signup link is shown only if self-signup is enabled in settings.
+
+### 5.2 Forgot / Reset Password – `/forgot-password`, `/reset-password`
+
+**UI Elements:** Email field with submit, success message; new password and confirm fields with strength meter.
+**Navigation:** From login; returns to `/login` on completion.
+**Conditional:** Invalid or expired token message.
+
+### 5.3 Accept Invite – `/accept-invite`
+
+**UI Elements:** Name field, password setup, role display (read-only), submit.
+**Navigation:** From invite email link; on success goes to `/dashboard`.
+
+### 5.4 Dashboard – `/dashboard`
+
+**UI Elements:**
+
+* KPI card row (accounts scored, high+critical share, open cases, APKs analyzed, active rings, active model version)
+* Risk-level distribution donut
+* Score histogram
+* High-risk trend line chart with a date-range selector
+* Top-risk accounts table (top N from config)
+* Latest high-risk APKs list
+* Recent rings list
+* Live jobs panel
+* Service status chip
+    **Navigation:** Sidebar landing. Row clicks go to `/accounts/:id`, `/apk/:sha256`, `/rings/:id`; "View all" links to respective lists.
+    **Conditional:** Empty-state onboarding checklist (register dataset → run features → train model → score) when no data exists. A "No active model" banner if none is promoted. Service-disconnected banner.
+
+### 5.5 Datasets – `/datasets`
+
+**UI Elements:** Datasets table (name, type, version, sampled/full, status, last profiled), "Register Dataset" button, search/filter, row actions (profile, view, archive).
+**Navigation:** From sidebar "Data". Row click goes to `/datasets/:id`.
+**Conditional:** Register dialog with fields for name, type (D1/D5/S5/RBIH/Other), storage path/URI, sample config, notes. Empty state.
+
+### 5.6 Dataset Detail – `/datasets/:id`
+
+**UI Elements:**
+
+* Header with metadata
+* "Run Profiling" button
+* Tabs: **Overview** (table shapes, missing values, unique account/customer counts), **Labels** (is\_mule distribution chart with count and %), **Transactions** (date range, counts for labeled accounts, memory), **Jobs** (history)
+    **Navigation:** Back to `/datasets`. "Run Feature Pipeline" shortcut goes to `/features`.
+    **Conditional:** Profiling-in-progress progress bar with logs. "Not yet profiled" state. Error state with job log.
+
+### 5.7 Feature Pipeline – `/features`
+
+**UI Elements:**
+
+* Active feature config summary card (windows, night hours, pass-through windows) with a link to the Config Center
+* Feature catalog table grouped by category with a search box
+* "Run Feature Pipeline" form (dataset, config version, mode sampled/full, output name)
+* Feature runs history table (status, rows, duration, config version)
+    **Navigation:** Sidebar "Features". Run detail drawer. Link to `/configs/features`.
+    **Conditional:** Run button disabled without a dataset or an active features config. Live progress for running jobs.
+
+### 5.8 Models (Registry) – `/models`
+
+**UI Elements:** Model versions table (version, algorithm/ensemble, dataset, AUC-ROC, PR-AUC, Recall@1%FPR, status badge active/candidate/archived, created by, date), "Train New Model" button, compare selector, filters.
+**Navigation:** Sidebar "Models". Row click goes to `/models/:versionId`. Compare goes to `/models/compare?a=&b=`.
+**Conditional:** The active model is highlighted. Compare enabled when exactly two are selected.
+
+### 5.9 Train Model – `/models/train`
+
+**UI Elements:** Stepper form (Dataset & Feature version → Split strategy → Model config version and algorithms → Optuna settings → Review), summary of resolved config values (read-only from config), "Start Training" button, live log console, progress bar.
+**Navigation:** From `/models`. On completion links to the new `/models/:versionId`.
+**Conditional:** Role-restricted to `ml_engineer`/`admin`. Validation errors if config invalid. Cancel job button while running.
+
+### 5.10 Model Detail – `/models/:versionId`
+
+**UI Elements:**
+
+* Header (version, status, reproducibility info: dataset, feature, config IDs, seed)
+* "Promote to Active" and "Archive" buttons
+* Tabs:
+    * **Metrics:** KPI cards, ROC and PR curves, calibration curve, confusion matrix at operating threshold, Precision/Recall at 1% and 0.5% FPR
+    * **Feature Importance:** bar chart and table
+    * **Features:** ordered feature list
+    * **Hyperparameters:** best params per model
+    * **Explainability:** SHAP summary, background metadata
+    * **Artifacts:** download links
+        **Navigation:** Back to `/models`.
+        **Conditional:** Promotion confirmation dialog with an audit-reason field. Candidate-only actions.
+
+### 5.11 Model Compare – `/models/compare`
+
+**UI Elements:** Two-column metric comparison, overlaid ROC/PR curves, feature importance diff, config diff.
+**Navigation:** From `/models`.
+
+### 5.12 Scoring Workbench – `/scoring`
+
+**UI Elements:**
+
+* Tabs for Single and Batch
+* **Single:** account ID input, "Score" button, result card (score gauge, risk level badge, top 5 SHAP reasons, recommended action), "View full account" and "Create case" buttons
+* **Batch:** file dropzone (CSV/Parquet), column mapping, "Run Batch" button, jobs table with progress and download
+    **Navigation:** Sidebar "Scoring". Single result links to `/accounts/:id`. Batch job row opens `/scoring/batch/:jobId`.
+    **Conditional:** "No active model" blocking state. Account not found / insufficient history message. Failed rows summary for batch.
+
+### 5.13 Batch Job Detail – `/scoring/batch/:jobId`
+
+**UI Elements:** Job summary, progress, results table (server-paginated), risk distribution chart, download results, failed-rows tab.
+**Navigation:** Back to `/scoring`. Row click goes to `/accounts/:id`.
+
+### 5.14 Accounts Directory – `/accounts`
+
+**UI Elements:** Filter bar (score range slider, risk level, model version, ring flag, has linked APK, date range, case status), server-side table (masked account ID, score, risk level, combined risk, campaign, ring flag, last scored), column selector, export button, bulk "Create Cases".
+**Navigation:** Sidebar "Accounts". Row click goes to `/accounts/:accountId`.
+**Conditional:** Bulk actions appear on row selection. Empty state with a link to the Scoring Workbench.
+
+### 5.15 Account Detail – `/accounts/:accountId`
+
+**UI Elements:**
+
+* Header (masked ID with reveal action, risk badge, score gauge, model version)
+* Action buttons: Rescore, Create Case, Ask AI
+* Tabs:
+    * **Explanation:** SHAP bar/waterfall, top reasons with value vs. population baseline, AI plain-language explanation panel
+    * **Behavior:** volume/velocity charts per window, pass-through metrics, fan-in/out stats, hour × weekday heatmap, dormancy timeline
+    * **Profile:** account and customer attributes (masked), linked accounts count
+    * **Linkage:** device, campaign, APK, ring membership, combined risk breakdown, mini-graph
+    * **Cases:** related cases
+    * **History:** score history across model versions
+        **Navigation:** Back to `/accounts`. Graph links to `/linkage/graph?focus=`. Case links to `/cases/:id`.
+        **Conditional:** The Linkage tab shows an empty state if the account is not selected for linkage. The AI panel is hidden if the feature flag is off. PII reveal requires permission.
+
+### 5.16 APK Library – `/apk`
+
+**UI Elements:** Table (SHA256 short, package name, version, risk score and level, #IOCs, campaign fingerprint, analyzed date, status), "Analyze APK" button, filters (risk, permission capability, IOC type, campaign), search by hash/package/IOC.
+**Navigation:** Sidebar "APK Intel". Row click goes to `/apk/:sha256`. Button goes to `/apk/upload`.
+
+### 5.17 APK Upload – `/apk/upload`
+
+**UI Elements:** Multi-file dropzone with size/type limits from config, analysis options (static always on, dynamic toggle if enabled), upload progress list, submit.
+**Navigation:** From `/apk`. On submit, jobs begin and the user is redirected to `/apk` or to a single result.
+**Conditional:** Dynamic option shown only when enabled in config. Duplicate SHA256 prompt ("Already analyzed – view or re-run").
+
+### 5.18 APK Detail – `/apk/:sha256`
+
+**UI Elements:**
+
+* Header (hashes, package, version, certificate summary, risk score gauge)
+* Buttons: Re-analyze, Create Case, Generate AI Brief, Export IOCs
+* Tabs:
+    * **Summary:** risk score breakdown by rule and weight, campaign fingerprint, similar APKs
+    * **Permissions & Capabilities:** dangerous permission matrix
+    * **Components:** manifest components
+    * **IOCs:** grouped tables (VPAs, USSD, URLs, bank packages, Telegram, Firebase, C2 domains/IPs, SMS numbers)
+    * **Strings:** suspicious strings with keyword highlights
+    * **Certificate:** certificate details and anomaly flags
+    * **Dynamic:** runtime-observed endpoints and behaviors
+    * **Linkage:** campaigns and linked mule accounts
+        **Navigation:** Back to `/apk`. IOC click goes to `/iocs?value=`. Linked campaign opens the graph.
+        **Conditional:** The Dynamic tab appears only if dynamic analysis ran. Processing and failed states. Secrets masked with a reveal action.
+
+### 5.19 IOC Explorer – `/iocs`
+
+**UI Elements:** Search box, type filter, table (IOC value, type, #APKs, first/last seen, risk context), detail drawer showing related APKs and campaigns, export button.
+**Navigation:** Sidebar "APK Intel → IOCs". Drawer links to `/apk/:sha256`.
+
+### 5.20 Linkage Console – `/linkage`
+
+**UI Elements:**
+
+* Active linkage config summary (threshold, devices/campaign limits, boost rules) with a link to edit in the Config Center
+* "Run Linkage" form (mule score source/model version, APK set, config version, seed)
+* Runs table (status, #accounts linked, #devices, #campaigns, #rings, date)
+* Persistent "Synthetic linkage" notice
+    **Navigation:** Sidebar "Linkage". Run row goes to `/linkage/runs/:runId`.
+    **Conditional:** Run disabled without scored accounts or analyzed APKs. Live progress.
+
+### 5.21 Linkage Run Detail – `/linkage/runs/:runId`
+
+**UI Elements:** Run metadata and config snapshot, KPI cards, mapping table (account, device, campaign, APK, mule score, APK risk, combined risk, ring flag), combined-risk breakdown drawer, "Open Graph" button, export.
+**Navigation:** Back to `/linkage`. Row goes to `/accounts/:id`. Graph button goes to `/linkage/graph?run=`.
+
+### 5.22 Linkage Graph – `/linkage/graph`
+
+**UI Elements:** Full-screen interactive graph canvas, legend, filters (campaign, ring, risk level, node type), node search, layout controls, node limit indicator, side panel with node details and actions (open account/APK/case), export PNG/JSON, run selector.
+**Navigation:** From Linkage run, account detail, ring detail, or APK detail with focus params.
+**Conditional:** "Too many nodes – refine filters" prompt over the configured limit. Empty state if no linkage run exists.
+
+### 5.23 Rings – `/rings`
+
+**UI Elements:** Table of rings (ring ID, #accounts, #devices, shared campaign, aggregate risk, linked APKs, status), filters, "Open Case" bulk action.
+**Navigation:** Sidebar "Linkage → Rings". Row goes to `/rings/:ringId`.
+
+### 5.24 Ring Detail – `/rings/:ringId`
+
+**UI Elements:** Summary, why-flagged explanation (the rule that triggered it, from config), member accounts table, shared IOCs, embedded graph, AI summary button, "Create Case".
+**Navigation:** Back to `/rings`. Member goes to `/accounts/:id`.
+
+### 5.25 Cases – `/cases`
+
+**UI Elements:** View toggle (Kanban / Table), filters (status, priority, assignee, entity type, SLA), "New Case" button, bulk actions, search.
+**Navigation:** Sidebar "Cases". Card/row goes to `/cases/:caseId`.
+**Conditional:** Kanban columns come from the configured workflow statuses. Overdue SLA highlighting.
+
+### 5.26 Case Detail – `/cases/:caseId`
+
+**UI Elements:**
+
+* Header (title, status dropdown, priority, assignee, SLA)
+* Linked entities panel
+* Evidence panel (scores, SHAP reasons, IOCs, graph snapshot)
+* Activity timeline
+* Notes editor with @mentions
+* Attachments uploader
+* AI Assistant side panel (draft narrative, ask questions)
+* Decision panel (outcome, recommended action, mandatory rationale)
+* "Close Case" button
+    **Navigation:** Back to `/cases`. Entity links to account, APK, or ring pages.
+    **Conditional:** Closing requires a decision and rationale. Read-only for viewers. Confirmed/false-positive decisions write to `label_feedback`.
+
+### 5.27 Config Center – `/configs`
+
+**UI Elements:** Cards for `features`, `model`, `linkage`, `apk`, `app` with active version, last modified, and status.
+**Navigation:** Card goes to `/configs/:name`.
+
+### 5.28 Config Editor – `/configs/:name`
+
+**UI Elements:** YAML/JSON code editor, schema validation panel, version history list, diff viewer, "Save Draft", "Validate", "Activate" and "Rollback" buttons, change-reason field.
+**Navigation:** Back to `/configs`.
+**Conditional:** Activation requires `admin`/`ml_engineer` (and approval for production if enabled). The editor is read-only for other roles. Warning if the active model depends on a feature config that is being changed.
+
+### 5.29 Monitoring – `/monitoring`
+
+**UI Elements:** Service health cards (Python API, Supabase, OpenAI), latency and error charts, job queue table with logs drawer, score drift chart (current vs. training distribution), alerts list.
+**Navigation:** Sidebar "Monitoring".
+**Conditional:** Red banner on service outage. Drift warning when beyond the configured tolerance.
+
+### 5.30 Reports & Methodology – `/reports`
+
+**UI Elements:** Evaluation report generator (select model version, export PDF), data exports list, "Methodology & Limitations" document view (features, rules, synthetic-linkage disclosure, known limitations).
+**Navigation:** Sidebar "Reports".
+
+### 5.31 Admin: Users – `/admin/users`
+
+**UI Elements:** Users table, "Invite User" dialog (email, role), role editor, deactivate toggle.
+**Navigation:** Sidebar "Admin" (admin only).
+
+### 5.32 Admin: Audit Log – `/admin/audit`
+
+**UI Elements:** Filterable table (user, action, entity, timestamp, IP), detail drawer showing before/after for config changes, export.
+**Navigation:** Sidebar "Admin" (admin and compliance).
+
+### 5.33 Settings – `/settings`
+
+**UI Elements:** Profile (name, avatar), theme toggle, notification preferences, MFA setup, and for admins: Python service URL and connection test, AI feature toggle, self-signup toggle, data retention.
+**Navigation:** User menu.
+
+### 5.34 Utility Pages – `/403`, `/404`
+
+**UI Elements:** Message, "Back to Dashboard" button.
+
+***
+
+## 6\. App Menu and Navigation Structure
+
+**Navigation System (Website):** A collapsible left sidebar for primary navigation and a top bar for global utilities. On tablet and mobile, the sidebar becomes a hamburger-triggered drawer.
+
+**Top Bar:**
+
+* Global search (account ID, APK hash/package, IOC value, case ID)
+* Service status indicator
+* Notifications bell (Realtime)
+* Theme toggle
+* User menu (Settings, Sign out)
+
+**Sidebar Hierarchy:**
+
+1. **Dashboard**: `/dashboard`
+2. **Mule Detection**
+    * Scoring Workbench: `/scoring`
+    * Accounts: `/accounts`
+3. **APK Intel**
+    * APK Library: `/apk`
+    * IOC Explorer: `/iocs`
+4. **Linkage**
+    * Linkage Console: `/linkage`
+    * Graph: `/linkage/graph`
+    * Rings: `/rings`
+5. **Cases**: `/cases`
+6. **ML Operations** (ML engineer / admin)
+    * Datasets: `/datasets`
+    * Features: `/features`
+    * Models: `/models`
+7. **Config Center**: `/configs`
+8. **Monitoring**: `/monitoring`
+9. **Reports**: `/reports`
+10. **Admin** (admin): Users `/admin/users`, Audit Log `/admin/audit`
+
+Menu items are shown or hidden according to the user's role. Unauthorized direct access routes to `/403`.
+
+**Movement Between Sections:**
+
+* Contextual deep links connect related entities: Account ↔ Linkage tab ↔ Graph ↔ Ring ↔ APK ↔ IOC ↔ Case.
+* Breadcrumbs on all detail pages.
+* "Create Case" actions are available on account, APK, and ring pages, carrying context into the case.
+* The global search jumps directly to an entity detail page.
+* The browser back button and URL params preserve filters and graph focus state.
+
+***
+
+## 7\. User Flow
+
+### 7.1 Admin Onboarding
+
+1. The admin signs in at `/login` and lands on the Dashboard, which shows the onboarding checklist.
+2. In `/settings`, the admin enters the Python service URL and runs the connection test.
+3. In `/admin/users`, the admin invites an ML engineer, analysts, and investigators with roles.
+4. In `/configs`, the admin reviews the five configs and activates validated versions.
+
+### 7.2 ML Engineer: Dataset → Model
+
+1. Go to `/datasets` and register D5 Lite Sample plus D1 labels.
+2. Open the dataset and click **Run Profiling**. Review label distribution, mule percentage, labeled-account transaction counts, and date ranges.
+3. Go to `/features`, select the dataset and active feature config, choose sampled mode, and run the feature pipeline. Watch progress live.
+4. Go to `/models/train`, choose the feature run, split strategy (account-level group split), model config, and Optuna options, then start training.
+5. Monitor logs. On completion, open `/models/:versionId` to review AUC-ROC, PR-AUC, Precision/Recall at 1% and 0.5% FPR, calibration, feature importance, and SHAP details.
+6. Compare against a previous version at `/models/compare`.
+7. Click **Promote to Active** and confirm. The audit log records the action.
+8. Optionally adjust configs, rerun on the full D1 dataset, and promote the improved version.
+
+### 7.3 Fraud Analyst: Scoring & Triage
+
+1. Sign in and review the Dashboard's top-risk accounts and distributions.
+2. Open `/scoring` and enter an account ID for single scoring, or upload a CSV for batch scoring.
+3. Review the score, risk level, recommended action, and top 5 reasons.
+4. Open `/accounts/:accountId`. Inspect SHAP explanation, behavioral charts, and linkage context. Click **Ask AI** for a plain-language explanation.
+5. If the account warrants investigation, click **Create Case**.
+
+### 7.4 APK Analysis Flow
+
+1. Go to `/apk/upload` and drop one or more APKs.
+2. Analysis jobs run. Status updates in real time on `/apk`.
+3. Open `/apk/:sha256`. Review the risk score breakdown, dangerous permissions, and IOCs (VPAs, USSD, Telegram/Firebase, C2, targeted banks).
+4. Generate an AI threat brief if needed and export IOCs.
+5. Click an IOC to see the same indicator across other APKs in `/iocs`, revealing shared campaigns.
+
+### 7.5 Linkage & Ring Discovery
+
+1. Go to `/linkage` and review the active linkage config (threshold, device/campaign limits, boost rules).
+2. Select a model version and APK set, then click **Run Linkage**.
+3. Open the finished run. Inspect the mapping table and combined-risk breakdown.
+4. Click **Open Graph**. Explore APK → Campaign → Device → Account relationships, filter by campaign or ring, and click nodes for details.
+5. Go to `/rings` and open a ring to see why it was flagged and its shared IOCs.
+6. Click **Create Case** from the ring.
+
+### 7.6 Investigator: Case Resolution
+
+1. Open `/cases` and pick an assigned case from the Kanban board.
+2. In `/cases/:caseId`, review the evidence panel (scores, SHAP reasons, IOCs, graph snapshot).
+3. Add notes and attachments. Use the AI Assistant to draft a narrative and ask grounded questions, then edit the draft.
+4. Record the decision (confirmed mule / false positive / escalate / monitor) with rationale and the recommended action.
+5. Close the case. The decision is saved as feedback for future retraining and logged in the audit trail.
+
+### 7.7 Configuration Change Flow
+
+1. Open `/configs/linkage` (or another config) and edit the YAML/JSON.
+2. Validate against the schema and review the diff against the active version.
+3. Save as draft, add a change reason, and activate (with approval if required).
+4. Subsequent jobs reference the new config version. Previous versions stay available for rollback and reproducibility.
+
+### 7.8 Monitoring & Reporting
+
+1. Open `/monitoring` to check service health, job queue, and score drift.
+2. If drift or outage alerts appear, the ML engineer investigates the logs, retrains, or rolls back the model version.
+3. Open `/reports` to generate the evaluation report and review the Methodology & Limitations document for submission or stakeholder review.

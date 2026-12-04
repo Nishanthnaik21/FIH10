@@ -1,0 +1,64 @@
+import { useState } from 'react';
+import { PageHeader, Card, CardHeader } from '@/components/ui/Card';
+import { Button, Input } from '@/components/ui/Button';
+import { useAppStore } from '@/store/app';
+import { roleLabels } from '@/lib/utils';
+import { Save, CheckCircle2, Server } from 'lucide-react';
+
+export function SettingsPage() {
+  const user = useAppStore(s => s.user);
+  const config = useAppStore(s => s.config);
+  const setConfig = useAppStore(s => s.setConfig);
+  const serviceUrl = useAppStore(s => s.serviceUrl);
+  const setServiceUrl = useAppStore(s => s.setServiceUrl);
+  const addAudit = useAppStore(s => s.addAudit);
+  const [url, setUrl] = useState(serviceUrl);
+  const [msg, setMsg] = useState('');
+  const [testing, setTesting] = useState(false);
+
+  const saveUrl = () => { setServiceUrl(url); addAudit({ action: 'SERVICE_URL_UPDATED', entity: 'settings', entityId: 'python_service', after: url || '(empty)' }); setMsg('Service URL saved.'); };
+  const test = async () => {
+    setTesting(true); setMsg('');
+    try {
+      if (!url) { setMsg('No URL configured.'); setTesting(false); return; }
+      const r = await fetch(url.replace(/\/$/,'') + '/health').catch(() => null);
+      setMsg(r && r.ok ? 'Connection successful.' : 'Service not reachable. The UI will remain in disconnected state until the service responds.');
+    } finally { setTesting(false); }
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Settings" subtitle="Profile, appearance, and admin controls." />
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <Card>
+          <CardHeader title="Profile" />
+          <div className="space-y-3 text-sm">
+            <div className="flex justify-between py-2 border-b border-[var(--border)]"><span className="text-[var(--muted)]">Name</span><span className="font-medium">{user?.name}</span></div>
+            <div className="flex justify-between py-2 border-b border-[var(--border)]"><span className="text-[var(--muted)]">Email</span><span className="font-medium">{user?.email}</span></div>
+            <div className="flex justify-between py-2 border-b border-[var(--border)]"><span className="text-[var(--muted)]">Role</span><span className="font-medium">{user ? roleLabels[user.role] : ''}</span></div>
+            <div className="flex justify-between py-2"><span className="text-[var(--muted)]">MFA</span><span className="font-medium">{user?.mfaEnabled ? 'Enabled' : 'Off (configure in Supabase Auth)'}</span></div>
+          </div>
+        </Card>
+
+        <Card>
+          <CardHeader title="AI & app controls" subtitle="Admin-controlled feature flags stored in app config." />
+          <div className="space-y-4 text-sm">
+            <label className="flex items-center justify-between gap-4"><div><div className="font-medium">AI assistant</div><div className="text-xs text-[var(--muted)]">Enable GPT-4o powered explanations and drafts.</div></div><input type="checkbox" checked={config.aiEnabled} onChange={e=>setConfig({aiEnabled:e.target.checked})} /></label>
+            <label className="flex items-center justify-between gap-4"><div><div className="font-medium">Self-signup</div><div className="text-xs text-[var(--muted)]">Allow users to sign up without invite (off by default).</div></div><input type="checkbox" checked={config.selfSignupEnabled} onChange={e=>setConfig({selfSignupEnabled:e.target.checked})} /></label>
+          </div>
+        </Card>
+
+        <Card className="xl:col-span-2">
+          <CardHeader title="Python service integration" subtitle="The FastAPI engine handles scoring, feature generation, training, APK analysis, and linkage." />
+          <div className="flex flex-col md:flex-row gap-3 items-end">
+            <label className="block text-sm flex-1"><span className="font-medium">Service base URL</span><Input className="mt-1 font-mono" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://muleguard-engine.example.com" /></label>
+            <Button variant="secondary" onClick={test} disabled={testing}><Server size={14}/>{testing?'Testing…':'Test connection'}</Button>
+            <Button variant="primary" onClick={saveUrl}><Save size={14}/> Save</Button>
+          </div>
+          {msg && <div className="mt-3 text-sm text-[var(--muted)] flex items-center gap-2"><CheckCircle2 size={14} className="text-[var(--teal)]"/>{msg}</div>}
+          <div className="mt-4 p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--muted)]">The URL is stored as a setting for the web app demo. In production it is stored as a Supabase Edge Function secret and never exposed to unauthenticated clients.</div>
+        </Card>
+      </div>
+    </div>
+  );
+}
