@@ -111,7 +111,7 @@ The web app is the control plane and investigation workspace. It manages dataset
 
 ### 2.7 APK Threat Intelligence
 
-* Upload an APK (drag and drop) to Supabase Storage, which triggers static analysis via the Python service. Optional dynamic analysis is shown only if enabled in the `apk` config.
+* Upload an APK (drag and drop) to Supabase Storage, which triggers static analysis via the Python service. Optional dynamic analysis is shown only if enabled in the `apk` config. When enabled, after static analysis completes, the system may trigger a controlled dynamic run (emulator/sandbox) that captures: runtime-observed network endpoints, C2 domains/IPs, and WebView/URL loads; SMS/USSD/call intents actually fired; Accessibility/overlay/device-admin abuse observed at runtime; any extracted or displayed account numbers, UPI VPAs, or personal identifiers that appear on-screen or in memory dumps; and embedded image assets (PNG/JPEG) with special attention to mule-account-holder details, QR codes, or credentials (extracted and OCR-processed when present). Every dynamic observation maps to a configurable rule and weight and contributes to the same APK Risk Score model.
 * Results view:
     * **Identity:** SHA256, package name, version, certificate info (flags for debug certificate or anomalies).
     * **Permissions:** dangerous permissions grouped by capability (SMS, Accessibility, Overlay, Device Admin, Notification Listener, USSD/Call, Query All Packages).
@@ -120,7 +120,9 @@ The web app is the control plane and investigation workspace. It manages dataset
     * **Suspicious strings:** OTP/PIN/UPI/bank keywords.
     * **Risk score:** APK Risk Score (0–100) with a rule-by-rule contribution breakdown so every point is traceable to a configured rule and weight.
     * **Campaign fingerprint:** used for clustering similar APKs.
-* Secrets such as Telegram tokens are partially masked by default.
+    * **Dynamic analysis (optional, config-gated):** runtime-observed endpoints/C2/WebView loads, fired SMS/USSD/call intents, observed Accessibility/overlay/device-admin abuse, on-screen/memory-extracted account numbers/UPI VPAs/personal identifiers, and OCR/text findings from embedded PNG/JPEG assets (mule-account details, QR codes, credentials), each recorded as a rule + weight contribution.
+    * **External verification (when analysis completes):** after static + dynamic analysis finishes, the APK hash (or the APK itself if size allows) is automatically submitted to at least one reputable online APK analysis service (VirusTotal, Hybrid Analysis, or equivalent public API); the returned report URL and key indicators are stored and shown for independent verification.
+* Secrets such as Telegram tokens are partially masked by default. All dynamic and external-verification results are stored in the existing `apk_analyses` / related tables with full versioning and audit logging.
 * IOC Explorer: global searchable table of all IOCs with type filter, occurrence count across APKs, first/last seen, and a link to related APKs and campaigns.
 * Export IOCs as CSV/JSON (STIX-like JSON optional).
 
@@ -244,6 +246,7 @@ Text-only features, invoked through a Supabase Edge Function so the API key is n
     * `ai-assistant` calls OpenAI.
     * `job-webhook` receives job-completion callbacks from the Python service and writes results to the DB.
     * `config-validate` validates config before activation.
+    * `external-apk-verify` (optional, config-gated) submits the APK hash/APK to a reputable online APK analysis service (e.g., VirusTotal, Hybrid Analysis, or equivalent public API) after analysis completes and stores the report URL + key indicators; provider API keys are stored only in Supabase Edge Function secrets.
 * **Core tables (indicative):** `profiles`, `user_roles`, `datasets`, `dataset_profiles`, `config_versions`, `jobs`, `feature_runs`, `model_versions`, `model_metrics`, `account_scores`, `score_explanations`, `apk_analyses`, `apk_iocs`, `linkage_runs`, `campaigns`, `devices`, `linkages`, `rings`, `combined_risk`, `cases`, `case_events`, `case_notes`, `case_attachments`, `label_feedback`, `ai_outputs`, `notifications`, `audit_logs`.
 
 ### AI Integration
@@ -257,13 +260,13 @@ Text-only features, invoked through a Supabase Edge Function so the API key is n
 * **MuleGuard Python Service (FastAPI, external, containerized):**
     * `POST /v1/score/account`
     * `POST /v1/score/batch`
-    * `POST /v1/analyze/apk`
+    * `POST /v1/analyze/apk` (static analysis; when `apk` config enables dynamic analysis, may also trigger the controlled dynamic run and return dynamic observations as configurable rule+weight contributions)
     * `POST /v1/linkage/combined`
     * `GET /health`
     * `GET /metrics`
     * Additional job endpoints for dataset profiling, feature pipeline, and training, implemented as asynchronous jobs with callback to the `job-webhook` Edge Function.
 * **OpenAI API (GPT-4o)**.
-* Optional later: dynamic-analysis sandbox/emulator endpoint (shown only if enabled in `apk` config).
+* Optional dynamic-analysis sandbox/emulator run is invoked by the Python service only when enabled in `apk` config (no separate always-on endpoint required).
 
 ### Technical Requirements & Notes
 
@@ -472,10 +475,11 @@ Text-only features, invoked through a Supabase Edge Function so the API key is n
     * **IOCs:** grouped tables (VPAs, USSD, URLs, bank packages, Telegram, Firebase, C2 domains/IPs, SMS numbers)
     * **Strings:** suspicious strings with keyword highlights
     * **Certificate:** certificate details and anomaly flags
-    * **Dynamic:** runtime-observed endpoints and behaviors
+    * **Dynamic:** runtime-observed endpoints, C2 domains/IPs, and WebView/URL loads; SMS/USSD/call intents actually fired; Accessibility/overlay/device-admin abuse observed at runtime; extracted/displayed account numbers, UPI VPAs, or personal identifiers (on-screen or memory-dump); and embedded PNG/JPEG asset findings (OCR-extracted mule-account-holder details, QR codes, or credentials). Each observation shows its mapped configurable rule, weight, and evidence.
     * **Linkage:** campaigns and linked mule accounts
+* **External verification (shown when available):** external scan summary (provider, key indicators/verdict) and a link to the full report.
         **Navigation:** Back to `/apk`. IOC click goes to `/iocs?value=`. Linked campaign opens the graph.
-        **Conditional:** The Dynamic tab appears only if dynamic analysis ran. Processing and failed states. Secrets masked with a reveal action.
+        **Conditional:** The Dynamic tab appears only if dynamic analysis ran (and the `apk` config flag is enabled). Processing and failed states. Secrets masked with a reveal action.
 
 ### 5.19 IOC Explorer – `/iocs`
 
