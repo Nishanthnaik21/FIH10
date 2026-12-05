@@ -33,8 +33,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   serviceConnected: false,
   // When serviceUrl is set, health check determines connected state
   serviceUrl: (() => {
-    const u = localStorage.getItem('mg_service_url') || 'http://localhost:8000';
-    if (u.includes('supabase.co') || u.startsWith('sb_')) { localStorage.setItem('mg_service_url', 'http://localhost:8000'); return 'http://localhost:8000'; }
+    const envUrl = (import.meta.env.VITE_PYTHON_SERVICE_URL || '').trim();
+    const fallback = envUrl || 'http://127.0.0.1:8000';
+    const u = localStorage.getItem('mg_service_url') || fallback;
+    if (u.includes('supabase.co') || u.startsWith('sb_')) { localStorage.setItem('mg_service_url', fallback); return fallback; }
     return u;
   })(),
   jobs: [],

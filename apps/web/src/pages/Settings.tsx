@@ -20,7 +20,7 @@ export function SettingsPage() {
   const saveUrl = () => {
     const clean = url.trim();
     if (clean && !/^https?:\/\//i.test(clean) && !clean.startsWith('/')) {
-      setMsg('Invalid URL. Use http://localhost:8000 (Python service URL), not a Supabase/other key.');
+      setMsg('Invalid URL. Use your Python service URL (e.g. http://127.0.0.1:8000). Do not use a Supabase key/URL.');
       return;
     }
     setServiceUrl(clean); addAudit({ action: 'SERVICE_URL_UPDATED', entity: 'settings', entityId: 'python_service', after: clean || '(empty)' }); setMsg('Service URL saved.');
@@ -28,13 +28,14 @@ export function SettingsPage() {
   const test = async () => {
     setTesting(true); setMsg('');
     try {
-      if (!url.trim()) { setMsg('No URL configured.'); setServiceConnected(false); setTesting(false); return; }
       const clean = url.trim();
-      if (!/^https?:\/\//i.test(clean) && !clean.startsWith('/')) { setMsg('Invalid URL. Use http://localhost:8000'); setServiceConnected(false); return; }
-      const r = await fetch(clean.replace(/\/$/,'') + '/health').catch(() => null);
+      if (!clean) { setMsg('No URL configured. Set your local Python service URL (e.g. http://127.0.0.1:8000).'); setServiceConnected(false); return; }
+      if (!/^https?:\/\//i.test(clean) && !clean.startsWith('/')) { setMsg('Invalid URL. Use a valid http(s) Python service URL.'); setServiceConnected(false); return; }
+      const base = clean.replace(/\/$/,'');
+      const r = await fetch(base + '/health').catch(() => null);
       const ok = !!(r && r.ok);
       setServiceConnected(ok);
-      setMsg(ok ? 'Connection successful.' : 'Service not reachable. Start backend on port 8000 and use http://localhost:8000.');
+      setMsg(ok ? `Connection successful (${base}).` : `Service not reachable at ${base}. Start the backend and enter its URL here.`);
     } finally { setTesting(false); }
   };
 
@@ -68,7 +69,7 @@ export function SettingsPage() {
             <Button variant="primary" onClick={saveUrl}><Save size={14}/> Save</Button>
           </div>
           {msg && <div className="mt-3 text-sm text-[var(--muted)] flex items-center gap-2"><CheckCircle2 size={14} className="text-[var(--teal)]"/>{msg}</div>}
-          <div className="mt-4 p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--muted)]">The URL is stored as a setting for the web app demo. In production it is stored as a Supabase Edge Function secret and never exposed to unauthenticated clients.</div>
+          <div className="mt-4 p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--muted)]">Set the Python FastAPI service URL (local example: <span className="font-mono">http://127.0.0.1:8000</span>). Do not paste Supabase/AI secret keys here. Configure keys only in <span className="font-mono">.env</span> files.</div>
         </Card>
       </div>
     </div>

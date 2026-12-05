@@ -4,3 +4,8 @@ supabase
 pydantic
 python-multipart
 python-dotenv
+pandas
+numpy
+scikit-learn
+lightgbm
+joblib

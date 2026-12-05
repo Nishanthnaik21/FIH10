@@ -70,7 +70,7 @@ export function LoginPage() {
                 <button key={e} type="button" onClick={() => { setEmail(e); setPassword('demo1234'); }} className="text-left px-2 py-1.5 rounded bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 truncate">{e}</button>
               ))}
             </div>
-            <p className="text-[11px] text-slate-400 mt-2">Password: any 4+ chars (demo mode)</p>
+            <p className="text-[11px] text-slate-400 mt-2">Password: any 4+ chars (demo mode). For real scoring, start backend and set Service URL in Settings.</p>
           </div>
         </div>
         <p className="text-center text-xs text-[#8FA6BF] mt-6">Protected environment. All actions are logged.</p>

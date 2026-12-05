@@ -1,6 +1,20 @@
 
-# env
+# env / secrets (never commit)
 .env
+.env.*
+*.env
+*.env.*
 apps/web/.env
+apps/web/.env.*
 backend/.env
+backend/.env.*
+!.env.example
+!*.env.example
+
+# python
+__pycache__/
+*.pyc
+
+# local
+*.log
 

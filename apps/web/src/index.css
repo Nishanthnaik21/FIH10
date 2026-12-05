@@ -53,7 +53,7 @@ h3 { font-size: 16px; }
 p { margin: 0; }
 a { color: var(--teal); text-decoration: none; }
 a:hover { text-decoration: underline; }
-button { font: inherit; color: inherit; cursor: pointer; }
+button { font: inherit; cursor: pointer; }
 input, select, textarea { font: inherit; color: inherit; }
 code, .mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; }
 

@@ -64,9 +64,10 @@ export function ApkUploadPage() {
     try {
       const fd = new FormData();
       files.forEach(f => fd.append('files', f));
-      const raw = (serviceUrl || '').trim();
+      const raw = (serviceUrl || (import.meta.env.VITE_PYTHON_SERVICE_URL as string) || '').trim();
       const isHttp = /^https?:\/\//i.test(raw) || raw.startsWith('/');
-      const base = (isHttp ? raw : 'http://localhost:8000').replace(/\/$/, '');
+      if (!isHttp) throw new Error('Python service URL is not configured. Set it in Settings.');
+      const base = raw.replace(/\/$/, '');
       const res = await fetch(`${base}/v1/analyze/apk/upload`, { method: 'POST', body: fd });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.detail || data?.error || `Upload failed (${res.status})`);
